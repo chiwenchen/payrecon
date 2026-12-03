@@ -1,7 +1,10 @@
 name: Auto Approve
 
 on:
-  pull_request_target:
+  # pull_request (not pull_request_target): pull_request_target runs hit
+  # startup_failure on this repo. Same-repo PRs still get a write token;
+  # fork PRs get a read-only token and cannot approve.
+  pull_request:
     types: [opened, synchronize, reopened]
 
 jobs:
