@@ -233,6 +233,31 @@
 - 提示：
   - 余额检查与更新要原子：UPDATE wallets SET held = held + $1 WHERE id = $2 AND balance - held >= $1
 
+### PR-10b 入帐策略：pre-credit 与请款入帐
+- 大小：M（2–3 小时）· 方式：手写 · 依賴：PR-10
+- 背景：用户储值后想马上用钱。pre-credit 在授权成功时就入帐，体验好但有风险；请款才入帐比较安全，但用户要多等。依 PSP 与风险设定入帐时机，并处理入帐后请款失败时的扣回。
+- 實作範圍：
+  - 入帐政策 CreditPolicy：on_authorize（pre-credit）/ on_capture，依 PSP 设定（写成设定，不写死）
+  - ShouldCredit(policy, from, to State) bool：依政策判断这次状态变化要不要入帐
+  - 入帐是「状态变化之后的动作」，不写进 PR-2 的 Transition
+  - 入帐幂等：以付款 ID 记录已入帐，authorized 与 captured 都来通知时只入帐一次
+  - 请款失败或授权过期时扣回（clawback）：从钱包扣回已入帐金额；余额不足时允许负余额并标记待追讨
+  - 风险限制：pre-credit 设金额上限，超过上限改用请款才入帐
+  - auto-capture 的 PSP（authorizing 直接到 captured）也只入帐一次；需要时在 PR-2 的转换表加上这个转换
+  - 入帐与扣回写入 outbox（PR-9）
+- 不包含：
+  - 拒付（chargeback）流程
+  - 风险评分模型
+- 驗證項：
+  - [ ] table-driven test：两种政策在每个状态变化下，ShouldCredit 结果都正确
+  - [ ] 测试：pre-credit 后 captured 通知再来，不会重复入帐
+  - [ ] 测试：pre-credit 后请款失败，钱包被扣回；余额不足时变成负余额并标记待追讨
+  - [ ] 测试：超过金额上限的 pre-credit 改成请款才入帐
+  - [ ] 你能讲出 pre-credit 的风险，以及平台怎么控制
+- 提示：
+  - 先想清楚：负余额的用户还能不能继续付款或提领？
+  - 授权通常几天后会过期，过期前没请款会发生什么
+
 ### PR-11 Saga 补偿
 - 大小：L（3–4 小时）· 方式：手写 · 依賴：PR-10
 - 背景：提领（off-ramp）要跨多个系统：冻结钱包、请 PSP 出款、确认扣款。没有分散式 transaction，只能在某一步失败时，把前面做过的步骤反向补偿回来。
