@@ -1,39 +1,39 @@
 # payrecon
 
-Daily three-way reconciliation for a card-issuing program — internal ledger,
-card-network clearing file, bank settlement statement — plus an AI agent that
-investigates breaks over MCP and **proposes** adjustments that a human approves.
+A small wallet and payments service in Go, built to practise the parts of
+payment systems that break in production: retries, timeouts, duplicate and
+out-of-order webhooks, partial failures across services, and books that
+don't match the PSP's.
 
 > Work in progress. Built in public, one small task at a time.
 
-## Why
+## What it covers
 
-Money movement fails in boring, expensive ways: force-posted captures, partial
-and over-captures, duplicates, cut-off timing, orphan refunds, fee mismatches.
-This project shows how to catch them deterministically, and how to let an
-agent help investigate **without ever letting it write to the ledger**.
+| Concept | Where |
+| --- | --- |
+| Money as `int64` minor units + currency | `internal/money` |
+| Payment state machine | `internal/payment` |
+| Idempotency keys | `internal/idem` |
+| Optimistic locking on Postgres | `internal/store` |
+| PSP client with error classification (declined / not sent / unknown) | `internal/psp` |
+| Unknown-outcome handling (inquiry worker, no blind retries) | `internal/psp`, `internal/payment` |
+| Webhook verification, dedupe, out-of-order handling | `internal/webhook` |
+| Transactional outbox | `internal/outbox` |
+| TCC fund reservation on wallets | `internal/wallet` |
+| Saga with compensation (off-ramp payout) | `internal/saga` |
+| Payment routing with health-based failover | `internal/routing` |
+| Reconciliation and settlement reporting | `internal/recon` |
+
+A fake PSP (`cmd/fakepsp`) injects timeouts, 500s after charging, and
+duplicate, delayed or reordered webhooks, so every concept is tested against
+the failure it exists to handle.
 
 ## Design rules
 
 - Amounts are `int64` minor units with a currency. No floats, anywhere.
-- Double-entry ledger; every journal entry balances per currency.
-- Posting is idempotent: same key + same content posts once; same key + different content is an error.
-- The agent can read and propose. Only the human approval step can post.
-- Core packages (`money`, `ledger`, `ingest`, `recon`, `approve`) are hand-written.
-  Scaffolding, CLI wiring, the data generator and MCP glue are AI-assisted and reviewed.
-
-## Layout
-
-```
-cmd/payrecon        CLI entry point
-internal/money      Money type (int64 minor units + currency)
-internal/ledger     chart of accounts, journal entries, posting, balances
-internal/ingest     clearing file and settlement statement parsers
-internal/gen        synthetic data with injected, labelled breaks
-internal/recon      matching, tolerances, cut-off, settlement check, break report
-internal/mcp        read-only investigation tools + propose-only tool
-internal/approve    human approval → posting
-```
+- A timeout is not a failure: unknown outcomes are verified with the PSP, never blindly retried or failed over.
+- Every state change goes through the state machine.
+- Core packages are hand-written. The fake PSP, infra config and demo scripts are AI-assisted and reviewed.
 
 ## Run
 
@@ -45,11 +45,11 @@ make check   # go vet + go test -race
 
 | Milestone | Scope | Target |
 | --- | --- | --- |
-| M1 | Money type, double-entry ledger, card lifecycle entries | 2026-12-09 |
-| M2 | Parsers, synthetic data, break injection | 2026-12-16 |
-| M3 | Reconciliation engine MVP + `make demo` | 2026-12-23 |
-| M4 | MCP server and agent investigation | 2027-01-06 |
-| M5 | Human approval, agent evaluation, write-up | 2027-01-13 |
+| M1 | Money, state machine, idempotency, Postgres + optimistic locking | 2026-12-09 |
+| M2 | Fake PSP, PSP client, unknown outcomes, webhooks | 2026-12-19 |
+| M3 | Transactional outbox, TCC wallet holds, saga compensation | 2026-12-31 |
+| M4 | Routing, reconciliation, settlement reports | 2027-01-08 |
+| M5 | End-to-end fault-injection demo, write-up | 2027-01-13 |
 
 ## License
 
