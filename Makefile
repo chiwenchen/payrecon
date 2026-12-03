@@ -9,4 +9,4 @@ vet:
 check: vet test
 
 demo:
-	@echo "make demo is added in PR-18"
+	@echo "make demo is added in PR-15"
