@@ -66,26 +66,54 @@
   - 先在纸上画状态图，再写转换表
   - 同一个状态转到自己（例如重复的 webhook）算合法的 no-op 还是错误？先决定，PR-8 会用到
 
-### PR-3 幂等键（Idempotency Key）
-- 大小：M（2–3 小时）· 方式：手写 · 依賴：PR-2
-- 背景：网络不稳时客户端会重送请求，没有幂等，同一笔付款就会被扣两次。这是支付面试最常问的题目，也是之后与 PSP、webhook 互动的基础。
+### PR-3 幂等键与可恢复执行（Recovery Point）
+- 大小：L（3–4 小时）· 方式：手写 · 依賴：PR-2
+- 背景：网络不稳时客户端会重送请求，没有幂等，同一笔付款就会被扣两次。多步骤操作中途失败时，不删除纪录、不回滚，而是记录每一步的进度（recovery point）与详细历史；用同一个幂等键重试时，从失败的那一步继续。每一步本身都必须幂等，同步请求与 worker（PR-3b）共用同一套执行逻辑。
 - 實作範圍：
-  - internal/idem：Store 介面 + 内存实作（sync.Mutex）
-  - Begin(ctx, key, requestHash) (Record, error)：第一次 → 建立 in_progress 记录；已完成 → 回传之前存的回应；进行中 → ErrInProgress；同 key 不同 requestHash → ErrKeyReused
-  - Complete(ctx, key, response)：存下回应（状态码 + body）
-  - requestHash：对请求内容做 SHA-256（内容相同、栏位顺序不同要得到相同 hash）
-  - 记录保留时间（例如 24 小时），过期后同 key 视为新请求
-  - HTTP middleware：从 Idempotency-Key header 读 key，套用上面的逻辑
+  - internal/idem（对外的型别与函式都要 public，由业务层调用；idem 不 import 业务套件）
+  - Key{UserID, TxnID}；Record：RequestHash、Request（原始请求，worker 接手用）、RecoveryPoint、Completed、Response、LockedUntil、LockOwner、History（JSON：每一步每次尝试的纪录，不存敏感资料）
+  - Store 介面 + 内存实作（sync.Mutex，注入 clock）：Acquire、SaveRecoveryPoint（同时追加 History、延长 lease）、Complete、Unlock
+  - Acquire：第一次 → 建立并上锁；已完成 → 回传之前的回应；他人持有锁 → ErrInProgress；同 key 不同指纹 → ErrKeyReused
+  - 指纹：SHA-256(method + path + 正规化后的 body)，栏位顺序不同要得到相同 hash
+  - Step{Name, Run}：每一步必须幂等；Runner.Run 从 RecoveryPoint 的下一步开始执行，每完成一步就存 recovery point 与 history
+  - 失败分类：可重试 → 保留进度、立刻解锁；不可重试（例如卡片被拒）→ 存下 4xx 回应并结束
+  - 锁：lease（例如 30 秒，每完成一步延长）；用 defer Unlock 立刻解锁，只解自己持有的锁（LockOwner），Complete 之后的 Unlock 是 no-op
+  - HTTP middleware：没有 Idempotency-Key → 400；ErrInProgress → 409；ErrKeyReused → 422；同步呼叫 Runner
+  - 纪录保留 24 小时，过期后同 key 视为新请求
 - 不包含：
-  - Postgres 实作（PR-4）
+  - Postgres 实作与「业务资料 + 进度同一个 transaction」（PR-4）
+  - worker（PR-3b）
+  - 真正的业务步骤（PR-4〜PR-7；这里用假的步骤测试）
 - 驗證項：
-  - [ ] 测试：同 key 同内容送两次，handler 只执行一次，两次回应相同
+  - [ ] 测试：同 key 同内容送两次，步骤只执行一次，两次回应相同
   - [ ] 测试：同 key 不同内容 → ErrKeyReused（HTTP 422）
-  - [ ] 测试：100 个 goroutine 同时送同一个 key，handler 只执行一次（go test -race）
+  - [ ] 测试：100 个 goroutine 同时送同一个 key，步骤只执行一次（go test -race）
   - [ ] 测试：第一个请求还在处理时，第二个请求得到 ErrInProgress（HTTP 409）
+  - [ ] 测试：第 2 步第一次失败（可重试）→ 重试从第 2 步开始，第 1 步不重做；History 有两次尝试
+  - [ ] 测试：不可重试的失败存下 4xx，重试拿到同样的回应
+  - [ ] 测试：失败后马上重试不会 409；lease 过期被别人接手后，原持有者的 defer Unlock 不会解掉别人的锁
+  - [ ] 测试：没带 key → 400；24 小时后同 key 视为新请求
 - 提示：
-  - handler 失败时要不要存回应？5xx 一般不存（允许重试），4xx 存（重试结果也一样）
-  - 用到 time.Now 的地方改成注入 clock，测试才能测过期
+  - 请求被取消后 defer Unlock 仍要执行：用 context.WithoutCancel
+  - 你能讲出：为什么不用 release / rollback，而是 recovery point
+
+### PR-3b 幂等 worker（接手卡住的请求）
+- 大小：S（1–2 小时）· 方式：手写 · 依賴：PR-3
+- 背景：用户不一定会重送。程式当掉或失败后，要由 background worker 定期找出没完成的纪录，用与同步请求同一个 Runner 从断点继续：caller 不同，逻辑相同。
+- 實作範圍：
+  - Store.ListStale(ctx, limit)：找出未完成且 lease 已过期的纪录
+  - Worker.RunOnce(ctx)：ListStale → Acquire → Runner.Run（与 middleware 共用）
+  - Worker.Run(ctx, interval)：定期执行，ctx 取消时停止
+  - 重试次数上限与退避（依 History 中的尝试次数），超过上限标记 needs_review，不再被撈
+- 不包含：
+  - 多台机器的分散锁（PR-4 用 Postgres 的 FOR UPDATE SKIP LOCKED）
+- 驗證項：
+  - [ ] 测试：同步请求失败后用户不重送，worker 从断点完成
+  - [ ] 测试：同步请求与 worker 同时接手同一笔，步骤不会重复执行（go test -race）
+  - [ ] 测试：超过重试上限 → needs_review，之后不再被撈
+  - [ ] 测试：ctx 取消后 worker 停止，没有 goroutine 泄漏
+- 提示：
+  - 如果 Runner 里需要判断「是谁呼叫的」，设计可能有问题
 
 ### PR-4 Postgres 储存与乐观锁
 - 大小：M（2–3 小时）· 方式：手写 · 依賴：PR-3
@@ -135,7 +163,8 @@
 - 背景：呼叫 PSP 失败时，最重要的问题是「钱到底扣了没有」。把错误分成「确定失败」「可以安全重试」「结果不明」三类，后面的重试、路由、补偿才不会做错决定。
 - 實作範圍：
   - internal/psp：type Client interface { Charge(ctx, ChargeRequest) (ChargeResult, error); GetCharge(ctx, id) (ChargeResult, error) }
-  - HTTP 实作：每次呼叫都带 Idempotency-Key 给 PSP，用 context 设定 timeout
+  - 送出前先向 PSP 查询这笔交易是否已存在（以我们的 txn_id）：已存在就采用查到的结果，查不到才送出；不能只靠 PSP 的幂等，PSP 也可能有 bug
+  - HTTP 实作：送出时仍带 Idempotency-Key 作为第二层保护（补上查询与送出之间的时间差），用 context 设定 timeout
   - 错误分类（sentinel）：ErrDeclined（PSP 明确拒绝）、ErrNotSent（请求没送出，可以安全重试）、ErrUnknownOutcome（请求送出后逾时、5xx、回应无法解析）
   - 只对 ErrNotSent 自动重试：指数退避 + jitter，有次数上限
 - 不包含：
@@ -144,6 +173,7 @@
   - [ ] 测试（httptest）：拒绝、连线失败、读取逾时、500、坏掉的 JSON 都分类正确
   - [ ] 测试：ErrUnknownOutcome 不会被自动重试
   - [ ] 测试：重试时使用同一个 Idempotency-Key
+  - [ ] 测试：PSP 查得到这笔交易时，不会再送出扣款
   - [ ] 你能讲出「连线逾时」和「读取逾时」为什么分类不同
 - 提示：
   - 只看 context.DeadlineExceeded 无法知道请求是否已经送出；可以用 httptrace.ClientTrace 的 WroteRequest 判断
