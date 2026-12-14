@@ -34,3 +34,4 @@ TCC 資金預留、saga 補償、支付路由、對帳與結算報表。
 - Commit 訊息以 ticket 開頭，例如 `PR-2: payment state machine`。
 - 每個 ticket 一個分支、一個 PR，CI 綠燈才 merge。
 - 完成後提醒我到進度 App 把狀態改成「完成」並勾驗證項。
+- 你提出的設計被我修正、而且修正後確實更好時，把案例補進 `docs/ai-collaboration.md`（情境、你原本的提議、我的修正、最後的設計、為什麼更好、面試怎麼講）。
