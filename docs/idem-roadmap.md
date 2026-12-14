@@ -15,8 +15,8 @@ PR-3（冪等鍵與可恢復執行）拆成小步驟，一次只加一個概念�
 | 步驟 | 主題 | 狀態 |
 |---|---|---|
 | 0 | MVP：同一個 key 只處理一次 | 完成 |
-| 1 | 請求指紋與 key 誤用 | 下一步 |
-| 2 | 失敗後解鎖，保留紀錄 | 待辦 |
+| 1 | 請求指紋與 key 誤用 | 完成 |
+| 2 | 失敗後解鎖，保留紀錄 | 下一步 |
 | 3 | Runner 與 recovery point | 待辦 |
 | 4 | 鎖的 owner token | 待辦 |
 | 5 | 鎖的期限（lease）與當機接手 | 待辦 |
@@ -83,17 +83,25 @@ PR-3（冪等鍵與可恢復執行）拆成小步驟，一次只加一個概念�
 - 檢查順序：先比對指紋，再看是否完成或處理中。key 用錯時，即使紀錄已完成也要回 422，不能重播別人的回應。
 - `1` 和 `1.0` 算不算相同？`UseNumber` 會把它們當成不同，這是比較保守的選擇。
 
-**Test cases**
-- 欄位順序不同 → hash 相同
-- 空白、換行不同 → hash 相同
-- 巢狀物件的欄位順序不同 → hash 相同
-- 陣列順序不同 → hash 不同（陣列順序有意義）
-- method 或 path 不同 → hash 不同
-- 大整數（例如 `9007199254740993`）與差 1 的數字 → hash 不同
-- body 不是合法 JSON → 回傳錯誤
-- 空 body → 有固定的 hash，不出錯
-- Acquire 同 key 不同 hash：處理中 → `ErrKeyReused`；已完成 → `ErrKeyReused`（不能重播）
-- Acquire 同 key 同 hash → 行為跟 MVP 一樣
+**Review 結果**：測試全部通過（`-race`，覆蓋率 98%；沒測到的是 `json.Marshal` 失敗的防禦性分支）。`canonicalJSON`、`HashRequest` 依使用者要求由 Claude 實作，`Acquire` 與 `validateKey` 為手寫。待改：`Complete` 的 key 檢查移到加鎖之前（步驟 2 一起改）。
+
+**API 變更**
+- `Record.RequestHash`；`Acquire(ctx, key, requestHash)`
+- 新錯誤：`ErrKeyReused`（422）、`ErrInvalidRequestBody`（400）
+- `fingerprint.go`：`HashRequest`、`canonicalJSON`
+
+**Test cases**（`fingerprint_test.go`、`store_suite_test.go`，已寫好）
+- 格式：64 個小寫 hex 字元；同樣的輸入得到同樣的 hash
+- 相同：欄位順序、空白換行、巢狀欄位順序、陣列裡的物件欄位順序、空 body 與只有空白的 body
+- 不同：金額、陣列順序、path、method、method/path 切分不同、path/body 切分不同、差 1 的大整數、`1` vs `1.0`、數字 vs 字串、空 body vs `{}`、`null` 欄位 vs 沒有欄位
+- 不合法的 body → `ErrInvalidRequestBody`，hash 是空字串：截斷、不是 JSON、後面多出資料、兩個值、多餘的逗號
+- `canonicalJSON`：排序 key、去掉空白、巢狀排序、數字保留原樣、純量值、空輸入
+- Store：第一次 Acquire 存下 RequestHash；同 key 不同 hash → 處理中或已完成都是 `ErrKeyReused`，原本的請求仍可完成或重播；100 個 goroutine 一半送 A、一半送 B → 1 個成功、同一種請求 `ErrInProgress`、另一種 `ErrKeyReused`
+
+**提示**
+- 檢查後面有沒有多出資料：`Decode` 之後再呼叫一次 `dec.Token()`，應該要拿到 `io.EOF`
+- 分隔方式可以用長度前綴（`len:value|`）或不會出現在 method、path 裡的字元
+- `ErrKeyReused` 的檢查要放在「是否完成」之前
 
 ---
 
@@ -169,6 +177,7 @@ PR-3（冪等鍵與可恢復執行）拆成小步驟，一次只加一個概念�
 
 **設計考量**
 - 這是「fencing token」的概念：寫入時要證明自己還持有鎖。
+- PR-4 延伸：業務資料的寫入也要帶 owner 條件（`UPDATE ... WHERE lock_owner = $1` 或樂觀鎖 version），跟恢復點在同一個 transaction，舊的持有者寫不進任何東西。
 - 步驟 5 加入期限之後，這一步才真正有用；先做這一步，是為了讓步驟 5 的測試容易寫。
 
 **Test cases**
@@ -194,6 +203,12 @@ PR-3（冪等鍵與可恢復執行）拆成小步驟，一次只加一個概念�
 
 **設計考量**
 - 期限要比最慢的一步還長，否則還在處理的請求會被別人接手，兩邊同時執行。
+- **有期限的鎖無法 100% 保證互斥**（處理太慢、GC 暫停、網路延遲、時鐘不準），所以採多層防護：
+  1. 每一步的 `ctx` 都有逾時，而且比鎖的期限短：處理者會先停下來，不會做到鎖過期。
+  2. 續約（heartbeat）：處理期間定期延長鎖；續約拿到 `ErrLockLost` 就取消自己的 `ctx`、停止處理。
+  3. fencing token（步驟 4）：舊的持有者寫入會被拒絕。
+  4. 每一步冪等：外部副作用（PSP）靠「先查詢 + 同一個冪等鍵」，即使兩邊同時執行也只扣一次。
+- 面試重點：鎖是效能優化，正確性靠 fencing token 和冪等。
 - 舊的持有者恢復後，寫入時會拿到 `ErrLockLost`（靠步驟 4 的 owner）。
 
 **Test cases**（用假時鐘）
@@ -201,6 +216,10 @@ PR-3（冪等鍵與可恢復執行）拆成小步驟，一次只加一個概念�
 - 接手後，舊 owner 寫入 → `ErrLockLost`；舊 owner Unlock → no-op
 - SaveRecoveryPoint 後期限延長：第 1 步在 20 秒完成，40 秒時別人 Acquire → `ErrInProgress`
 - 接手者從恢復點繼續，不重做已完成的步驟
+- `Runner` 給每一步的 `ctx` 有逾時：步驟超過逾時會被取消，回傳可重試的錯誤
+- 續約：長時間的步驟執行中，鎖會被延長，別人 Acquire 得到 `ErrInProgress`
+- 續約失敗（鎖已被接手）→ 正在執行的步驟的 `ctx` 被取消，之後的步驟不會執行
+- `NewRunner` 檢查：步驟逾時必須小於鎖的期限，否則回傳錯誤
 
 ---
 
@@ -303,6 +322,11 @@ PR-3（冪等鍵與可恢復執行）拆成小步驟，一次只加一個概念�
 **設計考量**
 - middleware 只掛在會改變資料的 API；GET 不需要。
 - 錯誤回應不能洩漏內部錯誤訊息。
+- 重播要留下清楚的紀錄：沒有指紋時，同一個 key 被用在不同請求，會把第一筆的成功回應重播給第二筆；我們的資料庫沒有第二筆，但呼叫方和 API log 都顯示成功，排查時容易誤判成「資料沒寫進去」。所以：
+  - 重播的回應加 `Idempotent-Replayed: true`
+  - API log 記 `replayed=true` 和原始請求的時間或 request id
+  - 被指紋擋下的 422 記 log：key、存下的 hash 與這次的 hash，方便找出有 bug 的客戶端
+- API 設計可考慮「先建立 pending 交易、由伺服器發 txn_id，再確認」（Stripe PaymentIntent 的做法）：確認時金額由伺服器保存，客戶端無法沿用舊 ID；建立那一步和其他由客戶端帶 key 的 API 仍用指紋多一層防護。
 
 **Test cases**（`httptest`）
 - 沒有 `Idempotency-Key` 或 `X-User-ID` → 400

@@ -16,9 +16,10 @@ type Response struct {
 
 // Record is the stored state of one idempotent operation.
 type Record struct {
-	Key       Key
-	Completed bool     // false while the first caller is still processing
-	Response  Response // set only when Completed
+	Key         Key
+	RequestHash string   // fingerprint of the request that created the record (see HashRequest)
+	Completed   bool     // false while the first caller is still processing
+	Response    Response // set only when Completed
 }
 
 var (
@@ -30,4 +31,11 @@ var (
 	ErrNotFound = errors.New("idempotency key not found")
 	// ErrAlreadyCompleted means Complete was called on a completed record; the stored response never changes.
 	ErrAlreadyCompleted = errors.New("idempotency key already completed")
+	// ErrKeyReused means the key was used before with a different request (HTTP 422).
+	ErrKeyReused = errors.New("idempotency key reused with a different request")
+	// ErrInvalidRequestBody means the request body is not valid JSON (HTTP 400).
+	ErrInvalidRequestBody = errors.New("invalid request body")
 )
+
+// errNotImplemented is a placeholder; delete it once every function is implemented.
+var errNotImplemented = errors.New("not implemented")

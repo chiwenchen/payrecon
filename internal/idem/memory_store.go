@@ -21,21 +21,26 @@ func NewMemoryStore() *MemoryStore {
 
 // Acquire implements Store.Acquire. Checking for a record and creating it
 // must happen under the same lock, so concurrent callers cannot both win.
-func (s *MemoryStore) Acquire(ctx context.Context, key Key) (Record, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
+func (s *MemoryStore) Acquire(ctx context.Context, key Key, requestHash string) (Record, error) {
 	if !validateKey(key) {
 		return Record{}, ErrInvalidKey
 	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	// check if key exists in records
 	record, ok := s.records[key]
 	if !ok {
 		// create a new record with completed=false and store it in records
-		newRecord := Record{Key: key, Completed: false}
+		newRecord := Record{Key: key, Completed: false, RequestHash: requestHash}
 		s.records[key] = newRecord
 		return newRecord, nil
+	}
+
+	// check hashrequest
+	if record.RequestHash != requestHash {
+		return Record{}, ErrKeyReused
 	}
 
 	if !record.Completed {
@@ -74,9 +79,5 @@ func (s *MemoryStore) Complete(ctx context.Context, key Key, resp Response) erro
 }
 
 func validateKey(k Key) bool {
-	if k.TxnID == "" || k.UserID == "" {
-		return false
-	}
-
-	return true
+	return k.TxnID != "" && k.UserID != ""
 }
