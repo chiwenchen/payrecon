@@ -18,7 +18,8 @@ type Response struct {
 type Record struct {
 	Key         Key
 	RequestHash string   // fingerprint of the request that created the record (see HashRequest)
-	Completed   bool     // false while the first caller is still processing
+	Locked      bool     // true while a caller is processing; false after Unlock or Complete
+	Completed   bool     // true once Response is final
 	Response    Response // set only when Completed
 }
 
