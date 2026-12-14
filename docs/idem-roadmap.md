@@ -16,8 +16,8 @@ PR-3（冪等鍵與可恢復執行）拆成小步驟，一次只加一個概念�
 |---|---|---|
 | 0 | MVP：同一個 key 只處理一次 | 完成 |
 | 1 | 請求指紋與 key 誤用 | 完成 |
-| 2 | 失敗後解鎖，保留紀錄 | 下一步 |
-| 3 | Runner 與 recovery point | 待辦 |
+| 2 | 失敗後解鎖，保留紀錄 | 完成 |
+| 3 | Runner 與 recovery point | 下一步 |
 | 4 | 鎖的 owner token | 待辦 |
 | 5 | 鎖的期限（lease）與當機接手 | 待辦 |
 | 6 | History：每次嘗試的詳細紀錄 | 待辦 |
@@ -122,12 +122,20 @@ PR-3（冪等鍵與可恢復執行）拆成小步驟，一次只加一個概念�
 - 為什麼不刪紀錄：刪掉就失去進度，下一步的 recovery point 才有意義。
 - 已完成的紀錄 `Locked` 一律是 false。
 
-**Test cases**
-- Acquire → Unlock → Acquire → 成功，回傳同一筆紀錄
+**API 變更**
+- `Record.Locked`；`Store.Unlock(ctx, key) error`；`Complete` 同時解鎖
+- `Acquire` 的判斷順序：key 不合法 → 沒有紀錄（建立並上鎖）→ 指紋不同 → 已完成（重播）→ 已上鎖（`ErrInProgress`）→ 未上鎖且未完成（重新上鎖並回傳，呼叫者重新處理）
+
+**Test cases**（`store_suite_test.go`，已寫好）
+- 第一次 Acquire 回傳的紀錄 `Locked: true`
+- Acquire → Unlock → Acquire → 成功、回傳同一筆紀錄並重新上鎖；再 Acquire → `ErrInProgress`
+- Unlock 已完成的紀錄 → nil，之後仍然重播
+- Unlock 兩次 → 都是 nil
+- Unlock 不存在的 key → `ErrNotFound`；key 不合法 → `ErrInvalidKey`
+- Complete 之後紀錄不再上鎖
+- Unlock 後用不同的指紋 Acquire → `ErrKeyReused`
 - Unlock 後 100 個 goroutine 同時 Acquire → 剛好 1 個成功
-- Unlock 已完成的紀錄 → nil，紀錄不變
-- Unlock 不存在的 key → `ErrNotFound`
-- 模擬 handler 第一次失敗、第二次成功 → 第二次會執行，最後只有一個回應
+- 模擬 handler：第一次失敗（defer Unlock）→ 重試成功 → 第三次重播；handler 共執行 2 次
 
 ---
 
