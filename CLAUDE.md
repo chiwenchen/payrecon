@@ -30,6 +30,7 @@ TCC 資金預留、saga 補償、支付路由、對帳與結算報表。
 
 **規則**
 - 實作 PR 不能改 `test/scenarios`、`test/integration`、`internal/invariants`；測試寫錯就開獨立的修測試 PR 給 Ivan 核准。
+- PR 一律由 Agent 開；Ivan 負責 review、approve 和 merge。
 - Agent 不 merge。
 
 ## 開始一個 ticket 時
