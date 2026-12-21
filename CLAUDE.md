@@ -9,20 +9,33 @@ TCC 資金預留、saga 補償、支付路由、對帳與結算報表。
 - 任務與進度（狀態以這裡為準）：https://claude.ai/artifact/VrytSkGAWrbuVPt7bSF6La
 - Ticket 細節快照：docs/tasks.md
 
-## 最重要的規則：手寫的部分不要替我寫
-這個作品同時是我的 Go 手寫練習。docs/tasks.md 每個 ticket 有「方式」：
-- **手寫**（internal/money、payment、idem、store、psp、webhook、outbox、wallet、saga、
-  routing、recon 的核心邏輯與測試）：
-  不要產生實作程式碼。你的角色是 pair programming 的夥伴與 reviewer：
-  說明題目、回答我問的觀念、在我寫完後 review（正確性、邊界條件、並發、命名），
-  需要時只給提示或虛擬碼。我明確說「這段你寫」時才可以寫。
-- **AI 輔助**（假 PSP、docker compose / CI 設定、demo 腳本）：可以直接寫，但寫完要逐段說明，讓我 review。
-- **一起寫**：先討論設計，我寫核心、你寫周邊，或依我當下的指示分工。
+## 最重要的規則：分工（v2.1，12/19 定版）
+以下分工取代舊版「Ivan 寫 spec 和測試」。
+
+**Agent 負責**
+- 列 ticket、整理 ticket 草稿（驗收條件用 EARS 格式）。
+- 寫開發 spec，放在 PR description 上半部；依風險分 A/B/C 三級，只畫影響決策的圖。
+- 依 Ivan 的情境表草擬 Go 單元測試和整合情境，先放空的型別和函式，對空實作跑出紅燈。
+- 寫實作到全綠。
+- PR 說明下半部補「實際做法與 spec 的差異」和證據（`go test -race`、`make integration` 先紅後綠、mutation、INV checker）。
+
+**Ivan 負責**
+- 讀票提問，定情境表和不變量定義。
+- 四個關卡核准：
+  1. ticket 草稿
+  2. spec
+  3. 失敗測試（確認紅的原因是斷言失敗，不是編譯或測試資料錯誤，然後鎖定）
+  4. merge
+- 招牌情境的測試由 Ivan 自己逐行改。
+
+**規則**
+- 實作 PR 不能改 `test/scenarios`、`test/integration`、`internal/invariants`；測試寫錯就開獨立的修測試 PR 給 Ivan 核准。
+- Agent 不 merge。
 
 ## 開始一個 ticket 時
 1. 讀 docs/tasks.md 裡該 ticket 的背景、實作範圍、不包含、驗證項。
 2. 用白話、三五句話確認範圍，列出要寫的函式簽名；需要我做的設計決定，附上優缺點與建議。
-3. 手寫 ticket：提醒我計時、關掉 AI 補全，邊寫邊講思路。
+3. 照上面的四個關卡推進，每一關等 Ivan 核准才進下一關。
 4. 完成後逐條對驗證項檢查，跑 `make check`。
 5. 每個概念都要讓我能講出「實務上會遇到什麼問題、怎麼解、有什麼取捨」。
 
@@ -32,6 +45,6 @@ TCC 資金預留、saga 補償、支付路由、對帳與結算報表。
 - 測試用 table-driven，並跑 `go test -race`。
 - 時間一律存 UTC；需要測時間的地方注入 clock，不直接呼叫 time.Now。
 - Commit 訊息以 ticket 開頭，例如 `PR-2: payment state machine`。
-- 每個 ticket 一個分支、一個 PR，CI 綠燈才 merge。
+- 每個 ticket 一個分支、一個 PR，CI 綠燈且 Ivan 核准後由 Ivan merge。
 - 完成後提醒我到進度 App 把狀態改成「完成」並勾驗證項。
 - 你提出的設計被我修正、而且修正後確實更好時，把案例補進 `docs/ai-collaboration.md`（情境、你原本的提議、我的修正、最後的設計、為什麼更好、面試怎麼講）。
