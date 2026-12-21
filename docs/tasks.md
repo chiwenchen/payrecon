@@ -6,7 +6,7 @@
 ## M0
 
 ### PR-0 Repo scaffolding（Claude 已建立）
-- 大小：S（1–2 小时）· 方式：AI 辅助 · 依賴：無
+- 大小：S（1–2 小时）· 依賴：無
 - 背景：建立 repo 与最基本的目录、CI、Makefile，让之后每个 task 都有地方放、push 就会跑测试。
 - 實作範圍：
   - go.mod（module github.com/chiwenchen/payrecon，Go 1.24）
@@ -23,7 +23,7 @@
 ## M1
 
 ### PR-1 Money 型别：int64 最小单位 + 币别
-- 大小：S（1–2 小时）· 方式：手写 · 依賴：PR-0
+- 大小：S（1–2 小时）· 依賴：PR-0
 - 背景：所有金额都必须用整数最小单位表示，杜绝浮点误差。这是面试必问的基本功，也是整个 ledger 的地基。
 - 實作範圍：
   - internal/money：type Money struct{ Amount int64; Currency string }
@@ -45,7 +45,7 @@
   - 溢位检查：a > 0 && b > MaxInt64-a
 
 ### PR-2 支付状态机
-- 大小：S（1–2 小时）· 方式：手写 · 依賴：PR-1
+- 大小：S（1–2 小时）· 依賴：PR-1
 - 背景：支付的每一步都是状态转换。把「哪些转换合法」写成一张表，所有程式都经过同一个检查，就不会出现「已退款又被请款」这种错误。之后的幂等、webhook、结果不明处理都依赖它。
 - 實作範圍：
   - internal/payment：type State string，状态：created、authorizing、authorized、capturing、captured、failed、refunding、refunded、unknown
@@ -67,7 +67,7 @@
   - 同一个状态转到自己（例如重复的 webhook）算合法的 no-op 还是错误？先决定，PR-8 会用到
 
 ### PR-3 幂等键与可恢复执行（Recovery Point）
-- 大小：L（3–4 小时）· 方式：手写 · 依賴：PR-2
+- 大小：L（3–4 小时）· 依賴：PR-2
 - 背景：网络不稳时客户端会重送请求，没有幂等，同一笔付款就会被扣两次。多步骤操作中途失败时，不删除纪录、不回滚，而是记录每一步的进度（recovery point）与详细历史；用同一个幂等键重试时，从失败的那一步继续。每一步本身都必须幂等，同步请求与 worker（PR-3b）共用同一套执行逻辑。
 - 實作範圍：
   - internal/idem（对外的型别与函式都要 public，由业务层调用；idem 不 import 业务套件）
@@ -98,7 +98,7 @@
   - 你能讲出：为什么不用 release / rollback，而是 recovery point
 
 ### PR-3b 幂等 worker（接手卡住的请求）
-- 大小：S（1–2 小时）· 方式：手写 · 依賴：PR-3
+- 大小：S（1–2 小时）· 依賴：PR-3
 - 背景：用户不一定会重送。程式当掉或失败后，要由 background worker 定期找出没完成的纪录，用与同步请求同一个 Runner 从断点继续：caller 不同，逻辑相同。
 - 實作範圍：
   - Store.ListStale(ctx, limit)：找出未完成且 lease 已过期的纪录
@@ -116,7 +116,7 @@
   - 如果 Runner 里需要判断「是谁呼叫的」，设计可能有问题
 
 ### PR-4 Postgres 储存与乐观锁
-- 大小：M（2–3 小时）· 方式：手写 · 依賴：PR-3
+- 大小：M（2–3 小时）· 依賴：PR-3
 - 背景：多个 worker 同时更新同一笔付款时，后写的会盖掉先写的。乐观锁用 version 栏位让冲突变成可以侦测的错误，而不是默默遗失更新。
 - 實作範圍：
   - docker compose 起 Postgres；migrations/ 放纯 SQL（AI 辅助部分：compose、make db-up、CI 加 postgres service）
@@ -139,7 +139,7 @@
 ## M2
 
 ### PR-5 假 PSP（可注入故障）
-- 大小：M（2–3 小时）· 方式：AI 辅助 · 依賴：PR-4
+- 大小：M（2–3 小时）· 依賴：PR-4
 - 背景：支付系统的难题几乎都发生在与外部 PSP 互动时：逾时、重复、乱序。需要一个可以重现这些情况的假 PSP，后面每个练习都靠它制造问题。
 - 實作範圍：
   - cmd/fakepsp：HTTP 服务，可以用不同名称启动多个实例（供 PR-12 路由使用）
@@ -159,7 +159,7 @@
   - 故障注入用固定 seed，测试才能重现
 
 ### PR-6 PSP client 与错误分类
-- 大小：M（2–3 小时）· 方式：手写 · 依賴：PR-5
+- 大小：M（2–3 小时）· 依賴：PR-5
 - 背景：呼叫 PSP 失败时，最重要的问题是「钱到底扣了没有」。把错误分成「确定失败」「可以安全重试」「结果不明」三类，后面的重试、路由、补偿才不会做错决定。
 - 實作範圍：
   - internal/psp：type Client interface { Charge(ctx, ChargeRequest) (ChargeResult, error); GetCharge(ctx, id) (ChargeResult, error) }
@@ -179,7 +179,7 @@
   - 只看 context.DeadlineExceeded 无法知道请求是否已经送出；可以用 httptrace.ClientTrace 的 WroteRequest 判断
 
 ### PR-7 结果不明（Unknown Outcome）处理
-- 大小：M（2–3 小时）· 方式：手写 · 依賴：PR-6
+- 大小：M（2–3 小时）· 依賴：PR-6
 - 背景：逾时不代表失败，钱可能已经扣了，只是没收到回应。直接当失败，客户会被扣钱却看到失败；直接重送，可能重复扣款。正确做法是标记为 unknown，再向 PSP 查证。
 - 實作範圍：
   - Charge 得到 ErrUnknownOutcome → 付款转成 unknown
@@ -198,7 +198,7 @@
   - 先确认 PSP 的查询 API 能用你的 idempotency key 或 reference 查到交易
 
 ### PR-8 Webhook 处理
-- 大小：M（2–3 小时）· 方式：手写 · 依賴：PR-7
+- 大小：M（2–3 小时）· 依賴：PR-7
 - 背景：PSP 用 webhook 通知最终结果，但 webhook 可能被伪造、重送、乱序，甚至比 API 回应还早到。处理不好会让付款状态错乱。
 - 實作範圍：
   - internal/webhook：HTTP handler POST /webhooks/{psp}
@@ -222,7 +222,7 @@
 ## M3
 
 ### PR-9 Transactional Outbox
-- 大小：M（2–3 小时）· 方式：手写 · 依賴：PR-8
+- 大小：M（2–3 小时）· 依賴：PR-8
 - 背景：「更新资料库」和「发送事件」无法放在同一个 transaction。先写 DB 再发事件，中间当机事件就遗失；先发事件再写 DB，可能发出一个其实没发生的事件。Outbox 把事件写进同一个 DB transaction，再由另一个程式可靠地送出。
 - 實作範圍：
   - outbox 表：id、aggregate_id、event_type、payload、created_at、sent_at
@@ -241,7 +241,7 @@
   - 同一笔付款的事件需要依序送出吗？如果需要，SKIP LOCKED 会造成什么问题
 
 ### PR-10 TCC 资金预留（钱包）
-- 大小：L（3–4 小时）· 方式：手写 · 依賴：PR-9
+- 大小：L（3–4 小时）· 依賴：PR-9
 - 背景：付款前要先确认并「冻结」钱包余额，避免同一笔钱被花两次。TCC（Try / Confirm / Cancel）把扣款拆成三步，每一步都要能处理重送与乱序。
 - 實作範圍：
   - wallets 表：id、currency、balance、held；holds 表：tx_id、wallet_id、amount、status（try / confirmed / cancelled）、expires_at
@@ -264,7 +264,7 @@
   - 余额检查与更新要原子：UPDATE wallets SET held = held + $1 WHERE id = $2 AND balance - held >= $1
 
 ### PR-10b 入帐策略：pre-credit 与请款入帐
-- 大小：M（2–3 小时）· 方式：手写 · 依賴：PR-10
+- 大小：M（2–3 小时）· 依賴：PR-10
 - 背景：用户储值后想马上用钱。pre-credit 在授权成功时就入帐，体验好但有风险；请款才入帐比较安全，但用户要多等。依 PSP 与风险设定入帐时机，并处理入帐后请款失败时的扣回。
 - 實作範圍：
   - 入帐政策 CreditPolicy：on_authorize（pre-credit）/ on_capture，依 PSP 设定（写成设定，不写死）
@@ -289,7 +289,7 @@
   - 授权通常几天后会过期，过期前没请款会发生什么
 
 ### PR-11 Saga 补偿
-- 大小：L（3–4 小时）· 方式：手写 · 依賴：PR-10
+- 大小：L（3–4 小时）· 依賴：PR-10
 - 背景：提领（off-ramp）要跨多个系统：冻结钱包、请 PSP 出款、确认扣款。没有分散式 transaction，只能在某一步失败时，把前面做过的步骤反向补偿回来。
 - 實作範圍：
   - internal/saga：编排式（orchestration）saga，步骤：1 钱包 Try → 2 PSP payout → 3 钱包 Confirm
@@ -311,7 +311,7 @@
 ## M4
 
 ### PR-12 支付路由
-- 大小：M（2–3 小时）· 方式：手写 · 依賴：PR-11
+- 大小：M（2–3 小时）· 依賴：PR-11
 - 背景：有多家 PSP 时，要依币别、金额、成功率选择走哪一家，某家故障时切换到备援。但切换时机判断错误，就会重复扣款。
 - 實作範圍：
   - internal/routing：Router.Choose(ctx, payment) (PSPName, error)
@@ -330,7 +330,7 @@
   - 熔断器的三种状态：closed、open、half-open
 
 ### PR-13 对帐
-- 大小：M（2–3 小时）· 方式：手写 · 依賴：PR-12
+- 大小：M（2–3 小时）· 依賴：PR-12
 - 背景：就算每一步都做对了，内部纪录与 PSP 的纪录还是可能对不上。每天自动对帐，才能在客户发现之前找出问题。
 - 實作範圍：
   - internal/recon：读取 PSP 结算 CSV（逐列验证，错误带行号，不中断）
@@ -349,7 +349,7 @@
   - 跨日交易：今天对不上，明天可能就会出现，要不要先挂起
 
 ### PR-14 结算报表
-- 大小：S（1–2 小时）· 方式：手写 · 依賴：PR-13
+- 大小：S（1–2 小时）· 依賴：PR-13
 - 背景：财务需要知道每家 PSP 每天实际会入帐多少钱。总额、手续费、退款、净额都要算得出来，也要跟银行实际入帐对得上。
 - 實作範圍：
   - 依 PSP、结算日汇总：交易笔数、总额、手续费、退款、净额（全部用 money.Money）
@@ -368,7 +368,7 @@
 ## M5
 
 ### PR-15 端对端故障演练 demo
-- 大小：M（2–3 小时）· 方式：AI 辅助 · 依賴：PR-14
+- 大小：M（2–3 小时）· 依賴：PR-14
 - 背景：用一个指令证明整个系统在故障下仍然正确：没有重复扣款、钱包余额正确、对帐对得起来。这是面试 demo 的主轴。
 - 實作範圍：
   - make demo：启动 Postgres、两个假 PSP（开启所有故障注入）、服务本身
@@ -385,7 +385,7 @@
   - 先用小的 N 跑通，再加大
 
 ### PR-16 README 与面试故事
-- 大小：S（1–2 小时）· 方式：一起写 · 依賴：PR-15
+- 大小：S（1–2 小时）· 依賴：PR-15
 - 背景：面试官多半只看 README。每个概念都要能用「遇到什么问题、为什么这样解、有什么取舍」讲清楚，这也是这份练习的最终产出。
 - 實作範圍：
   - 架构图：服务、假 PSP、Postgres、outbox relay、inquiry worker、对帐
